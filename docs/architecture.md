@@ -4,7 +4,7 @@
 
 It adopts an ICU4X-inspired separation of algorithms and data while remaining idiomatic to modern Java (`java.time`, `CharSequence`, immutable value types, records/sealed hierarchies, and JPMS), and consolidates the localization, CLDR, and Unicode infrastructure currently maintained separately in **HMCL** and **Oruto**.
 
-> **Status**: Baseline architectural plan. Sections marked under [Open Design Decisions](#8-open-design-decisions) will be refined before implementation begins.
+> **Status**: Baseline architectural plan. Items under [Open Decisions](#82-open-decisions-pending-refinement) are being refined before implementation begins.
 
 ---
 
@@ -14,7 +14,8 @@ It adopts an ICU4X-inspired separation of algorithms and data while remaining id
 1. **Java 17 Baseline & First-Class JPMS**: All published artifacts target Java 17 bytecode (`--release 17`) and declare an explicit `module-info.java`, ensuring compatibility with both Java 17 consumers (such as HMCL) and newer runtimes (such as Oruto on Java 25).
 2. **Strict `java.base`-Only Core**: Runtime modules depend solely on `java.base` (plus compile-time JetBrains Annotations). No `java.desktop`, `java.xml`, `java.logging`, JSON libraries, JNA, or native FFM bindings are allowed in core runtime modules.
 3. **Zero Runtime Reflection & AOT Tier-1**: No `Class.forName`, reflective instantiation, or dynamic bytecode generation at runtime. Extension points use explicit registration or standard `ServiceLoader`, making Loka compatible with GraalVM `native-image` and Oruto's strict `:oruto-arch-checks` guardrails (`Linker`-free, reflection-free, `java.desktop`-free).
-4. **Immutable, Locale-Explicit, Allocation-Conscious APIs**:
+4. **Immutable, `java.util.Locale`-Native, Allocation-Conscious APIs**:
+   - **`java.util.Locale` is the sole first-class locale type** across all public APIs (avoiding ICU4J's `ULocale` conversion tax and overload duplication), complemented by the `Locales` utility class and structured subtag/preference types (`Script`, `LocalePreferences`).
    - Every formatter, matcher, catalog, and data table is immutable and thread-safe.
    - No hidden dependence on mutable `Locale.getDefault()`; locale parameters are always explicit.
    - Hot paths (Unicode property lookups, Bidi, segmentation, plural selection) operate on `int` code points, `CharSequence`, streaming states, and zero-allocation callbacks (`BreakSink`, `Appendable`).
@@ -106,7 +107,12 @@ Internal (Unpublished):
 ## 4. Subsystem Design Overview
 
 ### 4.1 Foundation: `loka-locale` and `loka-region`
-- **BCP 47 / UTS #35 Representation**: Strict immutable locale identifier (`LocaleId`, subject to [Decision 1](#8-open-design-decisions)) with structured access to `language`, `script`, `region`, `variants`, Unicode `u-` extensions (`ca`, `nu`, `hc`, `co`, `kf`, `kn`, etc.), and private-use tags, plus zero-friction conversion to/from `java.util.Locale` and `Locale` convenience overloads on high-level entry points.
+- **`java.util.Locale` + `Locales` + Complementary Types**:
+  - Uses `java.util.Locale` directly as the universal locale carrier (immutable, thread-safe, BCP 47-capable since Java 7, and free of default `iw`/`ji`/`in` rewriting on Java 17+).
+  - `Locales` provides strict BCP 47 parsing (`Locales.parse(String)` via `Locale.Builder`, rejecting silent truncation), canonicalization (immune to `-Djava.locale.useOldISOCodes=true` and ISO 639-3 aliases), `maximize(Locale)`, `minimize(Locale)`, `getScript(Locale)`, `getMacrolanguage(Locale)`, `getTextDirection(Locale)`, `getWritingMode(Locale)`, `toLanguageKey(Locale)` (distinguishing `Locale.ROOT` from `und-Hant`), and hierarchical comparison.
+  - `Script` models ISO 15924 script codes (plus private-use scripts such as `Qabs`) as a lightweight value type shared with `loka-unicode-props`.
+  - `LocalePreferences` extracts typed Unicode `-u-` extension preferences (`ca`, `nu`, `hc`, `co`, `kf`, `kn`, `rg`, `fw`, `ms`) on demand for `loka-format` and `loka-collator`.
+  - Internal lookup and matching paths may pack subtags into compact integers/bytes behind the scenes without exposing a parallel public locale class.
 - **Canonicalization & Likely Subtags**:
   - ISO 639-3 → 639-1 and deprecated tag canonicalization from CLDR `supplementalMetadata` and IANA Language Subtag Registry (`eng`→`en`, `zho`→`zh`, `iw`→`he`, `in`→`id`).
   - Standard CLDR `maximize()` (Add Likely Subtags) and `minimize()` (Remove Likely Subtags), augmented with IANA variant-prefix script inference (`zh-pinyin`→`Latn`, `ja-hepburn`→`Latn`).
@@ -146,7 +152,7 @@ Internal (Unpublished):
   - **`loka-hyphenator`** *(optional)*: `HyphenationProvider` SPI + compact array-trie `LiangHyphenator`.
 
 ### 4.3 Data Architecture: `loka-data-spi`
-- Minimal reflection-free `LokaDataProvider` SPI keyed by `(DataMarker, LocaleId)` returning read-only `ByteBuffer` slices.
+- Minimal reflection-free `LokaDataProvider` SPI keyed by `(DataMarker, Locale)` returning read-only `ByteBuffer` slices.
 - Single-blob `.loka` binary container format: deterministic header + sorted lookup index + compact big-endian/little-endian payloads, loaded once from classpath or filesystem.
 - `CompositeDataProvider` layers custom application overrides (such as custom locale display names) over base CLDR packs.
 - Supports three deployment modes:
@@ -244,17 +250,18 @@ These conventions apply to all modules in this repository:
 
 ---
 
-## 8. Open Design Decisions
+## 8. Design Decisions
 
-The following points are intentionally left open for detailed refinement before scaffolding code:
+### 8.1 Resolved Decisions
+1. **Primary Locale Type**: **`java.util.Locale`** is the sole first-class public locale type across Loka (no `ULocale`/`LocaleId` wrapper), paired with `Locales`, `Script`, and `LocalePreferences`.
+2. **Code Style & Documentation Conventions**: Follow JetBrains `@NotNullByDefault`/`@Nullable`/`@Unmodifiable`, `///` Markdown Javadoc, strict `module-info.java`, LF line endings, English code/docs/commits, and Gradle 9 Configuration Cache (Section 6).
 
-1. **Primary Locale Type (`LocaleId` vs `java.util.Locale`)**:
-   - Whether public APIs center on a dedicated strict BCP 47 value class `LocaleId` (with `java.util.Locale` conversion and overloads), or use `java.util.Locale` directly as the primary parameter type alongside parsing/extension helpers.
-2. **Formatting Engine Strategy in Phases 1–2**:
+### 8.2 Open Decisions (Pending Refinement)
+1. **Formatting Engine Strategy in Phases 1–2**:
    - Whether `loka-format` starts with a zero-data thread-safe JDK bridge behind the final API while pure-CLDR data formatting lands in Phase 3, or implements pure-CLDR formatting from the outset to avoid `jdk.localedata` coupling immediately.
-3. **Message Frontend Priority**:
+2. **Message Frontend Priority**:
    - Whether Phase 2 ships **MF2 + Fluent + `.properties`** together (enabling immediate HMCL migration alongside Oruto), or prioritizes MF2 + Fluent first and adds `.properties` compatibility afterward.
-4. **Module Granularity & Packaging**:
+3. **Module Granularity & Packaging**:
    - Confirm exact artifact/module granularity (e.g., whether `loka-unicode-bidi` and `loka-unicode-segmenter` stay separate modules or combine into `loka-unicode-text`, and whether `loka-region` stays separate from `loka-locale`).
-5. **`.loka` Binary Container Specification**:
+4. **`.loka` Binary Container Specification**:
    - Exact binary schema, versioning, endianness, alignment, and `DataMarker` registry layout for `loka-data-spi` and `loka-unicode-props`.
